@@ -14,7 +14,8 @@ USERLAND=${USERLAND:-$HERE/yadw-userland}
 
 # ---- packages ----
 env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q xorg-minimal xf86-video-scfb xf86-video-vesa xf86-input-libinput \
-    st xclip fastfetch noto-basic dejavu xauth xinit firefox
+    st xclip fastfetch noto-basic dejavu xauth xinit firefox \
+    wifi-firmware-rtw89-kmod     # Realtek Wi-Fi 6/7 (RTL8851B, 8852A/B/BT/C, 8922A)
 
 # ---- programs: yadwsh and the clipboard agent ----
 install -m 755 "$YADWSH" "$R/usr/local/bin/yadwsh"
@@ -26,6 +27,7 @@ touch "$R/boot/loader.conf"
 sysrc -R "$R" -f /boot/loader.conf loader_brand=yadwos loader_logo=yadwos loader_menu_title=yadwOS \
     autoboot_delay=3 virtio_console_load=YES >/dev/null
 sysrc -R "$R" hostname=yadwos dbus_enable=YES growfs_enable=YES >/dev/null
+sysrc -R "$R" kld_list+=if_rtw89 >/dev/null      # rtw89: Realtek Wi-Fi driver, loaded at boot
 grep -q yadwos.clipboard "$R/etc/devfs.conf" || echo "perm vtcon/yadwos.clipboard 0666" >> "$R/etc/devfs.conf"
 echo "Welcome to yadwOS (JNU kernel, based on FreeBSD)." > "$R/etc/motd.template"
 

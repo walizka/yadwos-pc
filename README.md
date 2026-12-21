@@ -42,7 +42,8 @@ You land in the yadwOS desktop ([yadw-userland](https://github.com/walizka/yadw-
 
 - desktop: the dock at the bottom, the **Y** menu top left, **Alt+Space** launcher, **Alt+Enter** terminal,
   **Alt+Tab** switch windows, **Alt+F4** close; drag a window to a screen edge to snap it
-- the mouse is caught inside the QEMU window: **Ctrl+Alt+G** lets it go
+- under QEMU the mouse is a USB tablet: it moves in and out of the window freely and the scroll wheel works
+- Wi-Fi: Realtek cards (rtw89: RTL8851B, 8852A/B/BT/C, 8922A) work on a real PC
 - yadwOS shell: `help`, `neofetch`, `pkg list`, `pkg install cmatrix`; `pkg install firefox` gets FreeBSD packages;
   any other program runs as you'd expect
 - copy in st: select with the mouse, **Ctrl+Shift+C** / **Ctrl+Shift+V**; under QEMU it's shared with your computer
