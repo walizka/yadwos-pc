@@ -1,0 +1,77 @@
+# yadwOS PC
+
+yadwOS for real PCs and QEMU: the **JNU 1.0** kernel ([walizka/jnu-bsd](https://github.com/walizka/jnu-bsd),
+built from the FreeBSD 15.2 kernel the way Apple's XNU is built from BSD), the FreeBSD base system, X and dwm,
+with the yadwOS look and the yadwOS shell ([walizka/yadwsh](https://github.com/walizka/yadwsh)) on top.
+
+```
+yadwOS   dwm desktop, yadwsh (yadwOS shell + pkg), neofetch with the Y logo, yadwOS boot menu
+JNU 1.0  kernel based on FreeBSD 15.2                 (uname: JNU 1.0-RELEASE)
+```
+
+| repo | what |
+|---|---|
+| [jnu](https://github.com/walizka/jnu) | the tiny JNU kernel + yadwOS for ESP32 boards and old PCs, written from scratch |
+| [jnu-bsd](https://github.com/walizka/jnu-bsd) | JNU 1.0, the PC kernel (FreeBSD-based) |
+| [yadwsh](https://github.com/walizka/yadwsh) | the yadwOS shell as a normal program |
+| [yadwos-packages](https://github.com/walizka/yadwos-packages) | yadwOS apps for `pkg install` |
+| **yadwos-pc** (this) | the PC system: image, setup script, QEMU launcher, clipboard link |
+
+## Try it in QEMU
+
+Download `yadwos-pc-1.0.img.xz` from the [releases](https://github.com/walizka/yadwos-pc/releases) into this folder, then:
+
+```sh
+./run-yadwos.sh
+```
+
+Needs QEMU with KVM, OVMF (UEFI firmware, `edk2-ovmf`), and for the shared clipboard a Wayland desktop
+(`wl-clipboard`). Your changes are kept in `yadwos-pc.qcow2`.
+
+## Put it on a disk or pendrive (erases it)
+
+```sh
+xz -dc yadwos-pc-1.0.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+```
+
+Boots on UEFI and BIOS (Secure Boot off). The first boot grows the system to fill the disk.
+
+## Using it
+
+You land in dwm as `jadwiga`, with a terminal running the yadwOS shell.
+
+- dwm: **Alt+Shift+Enter** new terminal, **Alt+P** dmenu (run any program), **Alt+J/K** switch windows,
+  **Alt+Shift+C** close a window, **Alt+1..9** workspaces
+- yadwOS shell: `help`, `neofetch`, `pkg list`, `pkg install cmatrix`; `pkg install firefox` gets FreeBSD packages;
+  any other program runs as you'd expect
+- copy in st: select with the mouse, **Ctrl+Shift+C** / **Ctrl+Shift+V**; under QEMU it's shared with your computer
+- `root` has no password: set one with `su root -c passwd`
+
+Graphics use the plain framebuffer (scfb on UEFI, vesa on BIOS), so no 3D acceleration yet.
+Wi-Fi uses FreeBSD's drivers, which cover fewer laptop cards than Linux.
+
+## Files
+
+| path | what |
+|---|---|
+| `run-yadwos.sh` | runs yadwOS PC in a QEMU window with the shared clipboard |
+| `setup/yadwos-setup.sh` | turns FreeBSD 15.2 + the JNU kernel into yadwOS PC (packages, user, autologin, desktop, logo) |
+| `clip/yadwos-clipd.c` | clipboard agent inside yadwOS (virtio-serial port `yadwos.clipboard`, uses xclip) |
+| `clip/host-clip.py` | the computer's side of the clipboard (wl-copy / wl-paste) |
+| `build/` | tools to drive the FreeBSD build VM in QEMU (serial console, SSH, typing) |
+
+## How the image is built
+
+1. FreeBSD 15.2 VM image (`FreeBSD-15.2-RELEASE-amd64-ufs.raw.xz`) in QEMU
+2. the JNU kernel: `jnu-bsd/build.sh install`
+3. `yadwsh` built from walizka/yadwsh, then `setup/yadwos-setup.sh`
+4. copied to a fresh 8 GB GPT disk (BIOS gptboot + EFI loader), without the source tree, logs, or SSH keys
+
+The 1.0 image was made this way by hand, step by step; `yadwos-setup.sh` is those steps as one script.
+It was run on the 1.0 image to add the clipboard and shell updates, but a full build from scratch with it
+hasn't been tested yet.
+
+## License
+
+The yadwOS parts have no license chosen yet (like walizka/jnu). The system is FreeBSD's, under the BSD license; FreeBSD's copyright
+notices stay in place and are printed at boot. FreeBSD is a registered trademark of The FreeBSD Foundation.

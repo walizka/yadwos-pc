@@ -1,0 +1,9 @@
+*.img
+*.img.xz
+*.raw
+*.qcow2
+*.fd
+*.sock
+*.pid
+vm_key*
+setup/yadwsh
