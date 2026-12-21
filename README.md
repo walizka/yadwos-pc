@@ -1,11 +1,11 @@
 # yadwOS PC
 
 yadwOS for real PCs and QEMU: the **JNU 1.0** kernel ([walizka/jnu-bsd](https://github.com/walizka/jnu-bsd),
-built from the FreeBSD 15.2 kernel the way Apple's XNU is built from BSD), the FreeBSD base system, X and dwm,
+built from the FreeBSD 15.2 kernel the way Apple's XNU is built from BSD), the FreeBSD base system, X and yadwde,
 with the yadwOS look and the yadwOS shell ([walizka/yadwsh](https://github.com/walizka/yadwsh)) on top.
 
 ```
-yadwOS   dwm desktop, yadwsh (yadwOS shell + pkg), neofetch with the Y logo, yadwOS boot menu
+yadwOS   yadwde desktop, yadwsh (yadwOS shell + pkg), neofetch with the Y logo, yadwOS boot menu
 JNU 1.0  kernel based on FreeBSD 15.2                 (uname: JNU 1.0-RELEASE)
 ```
 
@@ -38,10 +38,11 @@ Boots on UEFI and BIOS (Secure Boot off). The first boot grows the system to fil
 
 ## Using it
 
-You land in dwm as `jadwiga`, with a terminal running the yadwOS shell.
+You land in the yadwOS desktop ([yadw-userland](https://github.com/walizka/yadw-userland)) as `jadwiga`.
 
-- dwm: **Alt+Shift+Enter** new terminal, **Alt+P** dmenu (run any program), **Alt+J/K** switch windows,
-  **Alt+Shift+C** close a window, **Alt+1..9** workspaces
+- desktop: the dock at the bottom, the **Y** menu top left, **Alt+Space** launcher, **Alt+Enter** terminal,
+  **Alt+Tab** switch windows, **Alt+F4** close; drag a window to a screen edge to snap it
+- the mouse is caught inside the QEMU window: **Ctrl+Alt+G** lets it go
 - yadwOS shell: `help`, `neofetch`, `pkg list`, `pkg install cmatrix`; `pkg install firefox` gets FreeBSD packages;
   any other program runs as you'd expect
 - copy in st: select with the mouse, **Ctrl+Shift+C** / **Ctrl+Shift+V**; under QEMU it's shared with your computer

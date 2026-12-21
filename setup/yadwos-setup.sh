@@ -1,24 +1,23 @@
 #!/bin/sh
 # Turn a FreeBSD 15.2 system with the JNU kernel (see walizka/jnu-bsd) into yadwOS PC:
-# X + yadwde (the yadwOS desktop) + st, user jadwiga with autologin into the desktop, the yadwOS shell (yadwsh),
+# X + the yadwOS desktop (walizka/yadw-userland), user jadwiga with autologin into it, the yadwOS shell (yadwsh),
 # neofetch with the yadwOS logo, and the QEMU clipboard link.
 #
 # usage (as root):  yadwos-setup.sh [ROOT]
-#   ROOT: where the system is mounted (default /). Needs ./yadwsh and ./yadwde next to it (built from
-#   walizka/yadwsh and walizka/yadwde), or set YADWSH= / YADWDE= to their paths.
+#   ROOT: where the system is mounted (default /). Needs ./yadwsh next to it (built from walizka/yadwsh)
+#   and a checkout of walizka/yadw-userland, or set YADWSH= / USERLAND= to their paths.
 set -e
 R=${1:-/}
 HERE=$(dirname "$(realpath "$0")")
 YADWSH=${YADWSH:-$HERE/yadwsh}
-YADWDE=${YADWDE:-$HERE/yadwde}
+USERLAND=${USERLAND:-$HERE/yadw-userland}
 
 # ---- packages ----
 env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q xorg-minimal xf86-video-scfb xf86-video-vesa xf86-input-libinput \
-    dwm st dmenu xsetroot xclip fastfetch noto-basic dejavu xauth xinit
+    st xclip fastfetch noto-basic dejavu xauth xinit firefox
 
 # ---- programs: yadwsh and the clipboard agent ----
 install -m 755 "$YADWSH" "$R/usr/local/bin/yadwsh"
-install -m 755 "$YADWDE" "$R/usr/local/bin/yadwde"
 cc -O2 -o "$R/usr/local/bin/yadwos-clipd" "$HERE/../clip/yadwos-clipd.c"
 grep -q yadwsh "$R/etc/shells" || echo /usr/local/bin/yadwsh >> "$R/etc/shells"
 
@@ -47,13 +46,9 @@ pw -R "$R" groupmod operator -m jadwiga          # Restart / Shut Down from the 
 grep -q '^yadwos.Pc' "$R/etc/gettytab" || printf '\nyadwos.Pc:\\\n\t:al=jadwiga:tc=Pc:\n' >> "$R/etc/gettytab"
 sed -i '' 's|^ttyv0.*|ttyv0\t"/usr/libexec/getty yadwos.Pc"\t\txterm\tonifexists secure|' "$R/etc/ttys"
 
+# the desktop: yadwde, its apps, icons and the session (~/.xinitrc)
+sh "$USERLAND/install.sh" jadwiga "$R"
 H="$R/home/jadwiga"
-cat > "$H/.xinitrc" <<'X'
-# yadwOS desktop (yadwde); every terminal runs the yadwOS shell
-export SHELL=/usr/local/bin/yadwsh
-yadwos-clipd &
-exec yadwde
-X
 grep -q startx "$H/.profile" 2>/dev/null || cat >> "$H/.profile" <<'P'
 # start the desktop on the first console
 [ "$(tty)" = /dev/ttyv0 ] && [ -z "$DISPLAY" ] && exec startx
