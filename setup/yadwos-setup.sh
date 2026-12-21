@@ -1,15 +1,16 @@
 #!/bin/sh
 # Turn a FreeBSD 15.2 system with the JNU kernel (see walizka/jnu-bsd) into yadwOS PC:
-# X + dwm + st + dmenu, user jadwiga with autologin into the desktop, the yadwOS shell (yadwsh),
+# X + yadwde (the yadwOS desktop) + st, user jadwiga with autologin into the desktop, the yadwOS shell (yadwsh),
 # neofetch with the yadwOS logo, and the QEMU clipboard link.
 #
 # usage (as root):  yadwos-setup.sh [ROOT]
-#   ROOT: where the system is mounted (default /). Needs ./yadwsh and ./clip/yadwos-clipd.c next to it,
-#   or set YADWSH=path-to-built-yadwsh.
+#   ROOT: where the system is mounted (default /). Needs ./yadwsh and ./yadwde next to it (built from
+#   walizka/yadwsh and walizka/yadwde), or set YADWSH= / YADWDE= to their paths.
 set -e
 R=${1:-/}
 HERE=$(dirname "$(realpath "$0")")
 YADWSH=${YADWSH:-$HERE/yadwsh}
+YADWDE=${YADWDE:-$HERE/yadwde}
 
 # ---- packages ----
 env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q xorg-minimal xf86-video-scfb xf86-video-vesa xf86-input-libinput \
@@ -17,6 +18,7 @@ env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q xorg-minimal xf86-video-scfb xf
 
 # ---- programs: yadwsh and the clipboard agent ----
 install -m 755 "$YADWSH" "$R/usr/local/bin/yadwsh"
+install -m 755 "$YADWDE" "$R/usr/local/bin/yadwde"
 cc -O2 -o "$R/usr/local/bin/yadwos-clipd" "$HERE/../clip/yadwos-clipd.c"
 grep -q yadwsh "$R/etc/shells" || echo /usr/local/bin/yadwsh >> "$R/etc/shells"
 
@@ -41,18 +43,16 @@ chmod 755 "$R/etc/rc.local"
 
 # ---- user jadwiga, logged in automatically on the first console ----
 pw -R "$R" usershow jadwiga >/dev/null 2>&1 || pw -R "$R" useradd jadwiga -m -G wheel,video -s /bin/sh -c Jadwiga
+pw -R "$R" groupmod operator -m jadwiga          # Restart / Shut Down from the Y menu
 grep -q '^yadwos.Pc' "$R/etc/gettytab" || printf '\nyadwos.Pc:\\\n\t:al=jadwiga:tc=Pc:\n' >> "$R/etc/gettytab"
 sed -i '' 's|^ttyv0.*|ttyv0\t"/usr/libexec/getty yadwos.Pc"\t\txterm\tonifexists secure|' "$R/etc/ttys"
 
 H="$R/home/jadwiga"
 cat > "$H/.xinitrc" <<'X'
-# yadwOS desktop: dwm with a clock in the bar; every terminal runs the yadwOS shell
+# yadwOS desktop (yadwde); every terminal runs the yadwOS shell
 export SHELL=/usr/local/bin/yadwsh
-while true; do xsetroot -name "yadwOS  $(date '+%a %d %b %H:%M')"; sleep 30; done &
-xsetroot -solid '#0b2733'
 yadwos-clipd &
-st -f "monospace:size=13" &
-exec dwm
+exec yadwde
 X
 grep -q startx "$H/.profile" 2>/dev/null || cat >> "$H/.profile" <<'P'
 # start the desktop on the first console
