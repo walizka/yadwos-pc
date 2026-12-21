@@ -21,7 +21,7 @@ env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q xorg-minimal xf86-video-scfb xf
 #   graphics: drm-kmod (Intel i915, AMD amdgpu/radeon) with gpu-firmware-kmod, Mesa, the X drivers
 #   Wi-Fi: Intel (iwlwifi), Realtek (rtw88, rtw89), Qualcomm/Atheros (ath10k, ath11k, ath12k), MediaTek (mt76)
 #   Ethernet: Realtek re; Bluetooth: Intel and Broadcom firmware
-env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q drm-kmod gpu-firmware-kmod mesa-dri mesa-libs \
+env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q fusefs-ntfs drm-kmod gpu-firmware-kmod mesa-dri mesa-libs \
     xf86-video-amdgpu xf86-video-ati xf86-video-intel \
     wifi-firmware-iwlwifi-kmod wifi-firmware-rtw88-kmod wifi-firmware-ath10k-kmod wifi-firmware-ath11k-kmod \
     wifi-firmware-ath12k-kmod wifi-firmware-mt76-kmod realtek-re-kmod iwmbt-firmware bluez-firmware
@@ -76,11 +76,11 @@ if [ -n "${LIVE:-}" ]; then          # LIVE=1: an image to start from a USB stic
 Type=Application
 Name=Install yadwOS
 Comment=Put yadwOS on this computer's disk
-Exec=yadw-term -t "Install yadwOS" -e doas /usr/local/sbin/yadwos-install
+Exec=yadw-installer
 Icon=system-software-install
 DT
     { grep -v '^#' "$R/usr/local/share/yadwde/dock.example"
-      echo 'Install yadwOS | yadw-term -c YadwosInstall -t "Install yadwOS" -e doas /usr/local/sbin/yadwos-install | YadwosInstall | system-software-install'
+      echo 'Install yadwOS | yadw-installer | YadwosInstall | system-software-install'
     } > "$H/.config/yadwde/dock"
     chown 1001:1001 "$H/.config/yadwde/dock"
 fi

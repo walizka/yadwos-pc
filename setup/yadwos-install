@@ -1,112 +1,343 @@
 #!/bin/sh
 # yadwos-install: put the running yadwOS (the live USB / SD card) on a disk of this computer.
-# Erases the chosen disk, makes it bootable on UEFI and BIOS, copies the system and your files,
-# and asks for a password for the account. Run as root (the "Install yadwOS" icon does that).
+#
+#   yadwos-install                 ask in the terminal (bsddialog): erase a disk and install
+#   yadwos-install --list          the disks, their partitions and free space, for the Install yadwOS app
+#   yadwos-install --install DISK HOW [USER]
+#                                  install without asking; prints "P <percent> <what>" lines, then "OK" or
+#                                  "E <message>". A password for USER may come on the first line of stdin
+#                                  (empty: keep logging in automatically). HOW is one of
+#       erase                      the whole disk: GPT, BIOS + UEFI boot, swap, yadwOS
+#       free:BYTES                 next to what's there (Windows, ...), in the free space holding byte BYTES
+#       shrink:INDEX:BYTES         make NTFS partition INDEX BYTES big first, then install in the space it gave
+#
+# Next to Windows: the disk's EFI partition gets EFI/yadwos/loader.efi, the firmware starts yadwOS first,
+# and the yadwOS boot menu has "Boot Windows". Run as root (the Install yadwOS app does it through doas).
 set -u
 PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
 export PATH
 T="Install yadwOS"
 U=${SUDO_USER:-${DOAS_USER:-jadwiga}}
 MNT=/mnt/yadwos-install
-D() { bsddialog --backtitle "yadwOS" --title "$T" "$@" 3>&1 1>&2 2>&3; }
-fail() { D --msgbox "$1" 9 60; exit 1; }
-[ "$(id -u)" = 0 ] || fail "Run this as root."
+LOG=/tmp/yadwos-install.log
+SWAP_MB=2048
+[ "$(id -u)" = 0 ] || { echo "E Run this as root."; exit 1; }
 
 # the disk we started from is not a choice
 root_dev=$(mount -p | awk '$2 == "/" { print $1 }')
 case $root_dev in
-/dev/gpt/*) boot_disk=$(glabel status -s | awk -v l="${root_dev#/dev/}" '$1 == l { print $3 }' | sed 's/p[0-9]*$//') ;;
+/dev/gpt/* | /dev/gptid/* | /dev/label/* | /dev/ufs/*)
+    boot_disk=$(glabel status -s | awk -v l="${root_dev#/dev/}" '$1 == l { print $3 }' | sed 's/p[0-9]*$//') ;;
 *) boot_disk=$(echo "${root_dev#/dev/}" | sed 's/p[0-9]*$//') ;;
 esac
+used_kb=$(df -k / | awk 'NR == 2 { print $3 }')
+# the smallest yadwOS partition: what's on the stick, with room to breathe
+need_mb=$((used_kb / 1024 * 12 / 10 + 3072))
 
+disks() {
+    for d in $(sysctl -n kern.disks); do
+        [ "$d" = "$boot_disk" ] && continue
+        case $d in cd*) continue ;; esac
+        bytes=$(diskinfo "$d" 2>/dev/null | awk '{ print $3 }')
+        [ -n "$bytes" ] && [ "$bytes" -ge 8000000000 ] && echo "$d"
+    done
+}
+
+# what a partition holds: ntfs, msdosfs, ufs, ext2fs ... or -
+fs_of() { fstyp "/dev/$1" 2>/dev/null || echo -; }
+
+# ---------------------------------------------------------------- --list
+list() {
+    echo "M $(sysctl -n machdep.bootmethod) $(( (need_mb + SWAP_MB) * 1048576 )) $(hostname -s)"
+    for d in $(disks); do
+        set -- $(diskinfo "$d")
+        ss=$2 bytes=$3
+        scheme=$(gpart show "$d" 2>/dev/null | awk 'NR == 1 { print $5 }')
+        desc=$(geom disk list "$d" 2>/dev/null | awk -F': ' '/descr:/ { print $2; exit }')
+        echo "D $d $bytes $ss ${scheme:-none} ${desc:-Disk}"
+        [ -n "$scheme" ] || continue
+        # partitions: index, start, size (bytes), type, what's on it; free space
+        gpart show -p "$d" | awk -v ss="$ss" -v d="$d" 'NR > 1 && NF >= 4 {
+            if ($3 == "-" && $4 == "free") print "F", d, $1 * ss, $2 * ss
+            else { n = $3; sub(/.*[ps]/, "", n); print "Q", d, n, $1 * ss, $2 * ss, $4 } }' |
+        while read -r k dd n start size type; do
+            if [ "$k" = F ]; then echo "F $dd $n $start"; continue; fi
+            p=${dd}p$n
+            [ "$scheme" = MBR ] && p=${dd}s$n
+            fs=$(fs_of "$p")
+            info=-
+            case $fs in
+            ntfs)
+                # how small Windows can get; refused when Windows is hibernated (Fast Startup) or needs a check
+                out=$(ntfsresize -m "/dev/$p" 2>&1)
+                mb=$(echo "$out" | awk -F': *' '/Minsize/ { print $2 }')
+                if [ -n "$mb" ]; then info=$((mb * 1048576))
+                elif echo "$out" | grep -qi hibernat; then info=hibernated
+                else info=busy; fi ;;
+            msdosfs)
+                mkdir -p /tmp/yadwos-probe
+                if mount -t msdosfs -o ro "/dev/$p" /tmp/yadwos-probe 2>/dev/null; then
+                    [ -f /tmp/yadwos-probe/EFI/Microsoft/Boot/bootmgfw.efi ] && info=windows
+                    umount /tmp/yadwos-probe
+                fi ;;
+            ufs)
+                [ "$type" = freebsd-ufs ] && info=bsd ;;
+            esac
+            [ "$fs" = - ] && [ "$type" = ms-basic-data ] && info=locked   # BitLocker
+            echo "P $dd $n $start $size $type $fs $info"
+        done
+    done
+}
+
+# ---------------------------------------------------------------- installing
+say() { echo "P $1 $2"; }
+die() {
+    echo "E $1"
+    echo "E $1" >> "$LOG"
+    umount -f "$MNT/boot/efi" 2>/dev/null
+    umount -f "$MNT" 2>/dev/null
+    exit 1
+}
+run() { echo "+ $*" >> "$LOG"; "$@" >> "$LOG" 2>&1; }
+# the partition's GPT id, for fstab: the same whatever the disk is called on the next start
+rawuuid() { gpart list "$1" | awk -v n="$2" '/^[0-9]+\. Name: / { cur = $3 } /rawuuid/ { if (cur ~ ("p" n "$")) print $2 }'; }
+index_at() { gpart show -p "$1" | awk -v b="$2" '$1 == b { n = $3; sub(/.*p/, "", n); print n }'; }
+
+copy_system() {   # $1 = the root partition: format, copy, make it a fresh system
+    run newfs -U -j "/dev/$1" || die "Couldn't format the yadwOS partition."
+    mkdir -p "$MNT"
+    run mount "/dev/$1" "$MNT" || die "Couldn't mount the yadwOS partition."
+    say 15 "Copying yadwOS..."
+    tar -C / --one-file-system --exclude ./dev --exclude ./tmp --exclude ./proc --exclude ./mnt --exclude ./media \
+        --exclude ./var/run --exclude ./boot/efi --exclude './etc/ssh/ssh_host_*' -cf - . 2>>"$LOG" |
+        tar -C "$MNT" -xpf - 2>>"$LOG" &
+    tp=$!
+    while kill -0 $tp 2>/dev/null; do
+        used=$(df -k "$MNT" | awk 'NR == 2 { print $3 }')
+        pct=$((15 + 70 * used / (used_kb + 1)))
+        [ $pct -gt 85 ] && pct=85
+        say $pct "Copying yadwOS ($((used / 1024)) of $((used_kb / 1024)) MB)..."
+        sleep 2
+    done
+    wait $tp || die "Copying failed (is the disk big enough?). Details are in $LOG"
+    mkdir -p "$MNT/dev" "$MNT/tmp" "$MNT/proc" "$MNT/mnt" "$MNT/media" "$MNT/var/run" "$MNT/boot/efi"
+    chmod 1777 "$MNT/tmp"
+    sysrc -R "$MNT" growfs_enable=NO >/dev/null
+    rm -f "$MNT/usr/local/share/applications/yadwos-install.desktop" "$MNT/boot/lua/local.lua"
+    H=$(pw usershow "$U" 2>/dev/null | cut -d: -f9)
+    [ -n "$H" ] && [ -f "$MNT$H/.config/yadwde/dock" ] && sed -i '' '/^Install yadwOS/d' "$MNT$H/.config/yadwde/dock"
+}
+
+efi_entry() {     # the firmware's list of what to start: yadwOS first (an older yadwOS entry goes)
+    [ "$(sysctl -n machdep.bootmethod)" = UEFI ] || return 0
+    kldload -n efirt 2>/dev/null
+    for b in $(efibootmgr 2>/dev/null | awk '/yadwOS/ { b = $1; sub(/^\+?Boot/, "", b); sub(/\*$/, "", b); print b }'); do
+        run efibootmgr -B -b "$b"
+    done
+    run efibootmgr -a -c -l "$MNT/boot/efi/EFI/yadwos/loader.efi" -L yadwOS || return 0
+    new=$(efibootmgr | awk '/yadwOS/ { b = $1; sub(/^\+?Boot/, "", b); sub(/\*$/, "", b); print b; exit }')
+    order=$(efibootmgr | awk -F': *' '/^BootOrder/ { gsub(/ /, "", $2); print $2 }')
+    rest=$(echo "$order" | tr ',' '\n' | grep -v -x "$new" | paste -sd, -)
+    [ -n "$new" ] && run efibootmgr -o "$new${rest:+,$rest}"
+    return 0
+}
+
+set_password() {  # first line of stdin: the password for the login screen, or nothing
+    pw_=$(head -n 1)
+    [ -n "$pw_" ] || return 0
+    printf '%s\n' "$pw_" | chroot "$MNT" pw usermod "$U" -h 0 >>"$LOG" 2>&1 &&
+        sysrc -R "$MNT" yadw_login_autologin="" >/dev/null
+    pw_=
+}
+
+install_erase() {
+    d=$1
+    say 3 "Making the partitions..."
+    run gpart destroy -F "$d"
+    run gpart create -s gpt "$d" || die "Couldn't make a new partition table on $d."
+    run gpart add -t freebsd-boot -s 512k -l yadwboot "$d"
+    run gpart bootcode -b /boot/pmbr -p /boot/gptboot -i 1 "$d"
+    run gpart add -t efi -a 1m -s 260m -l yadwefi "$d"
+    run gpart add -t freebsd-swap -a 1m -s ${SWAP_MB}m -l yadwswap "$d"
+    run gpart add -t freebsd-ufs -a 1m -l yadwroot "$d" || die "Couldn't make the partitions on $d."
+    sleep 1
+    say 8 "Formatting..."
+    run newfs_msdos -F 32 -c 1 -L YADWEFI "/dev/${d}p2" || die "Couldn't format the EFI partition."
+    copy_system "${d}p4"
+    say 88 "Making it start..."
+    cat > "$MNT/etc/fstab" <<F
+# yadwOS, installed by yadwos-install
+/dev/gptid/$(rawuuid "$d" 4)	/		ufs	rw,noatime	1	1
+/dev/gptid/$(rawuuid "$d" 2)	/boot/efi	msdosfs	rw		2	2
+/dev/gptid/$(rawuuid "$d" 3)	none		swap	sw		0	0
+F
+    run mount -t msdosfs "/dev/${d}p2" "$MNT/boot/efi"
+    mkdir -p "$MNT/boot/efi/EFI/BOOT" "$MNT/boot/efi/EFI/yadwos"
+    cp /boot/loader.efi "$MNT/boot/efi/EFI/BOOT/BOOTX64.EFI"
+    cp /boot/loader.efi "$MNT/boot/efi/EFI/yadwos/loader.efi"
+    efi_entry
+}
+
+# next to another system, in the free space holding byte $2 of disk $1
+install_beside() {
+    d=$1 at=$2
+    [ "$(sysctl -n machdep.bootmethod)" = UEFI ] || die "Installing next to another system works when the computer starts in UEFI mode."
+    [ "$(gpart show "$d" | awk 'NR == 1 { print $5 }')" = GPT ] || die "$d doesn't use GPT partitions."
+    ss=$(diskinfo "$d" | awk '{ print $2 }')
+    al=$((1048576 / ss))
+    set -- $(gpart show -p "$d" | awk -v ss="$ss" -v at="$at" '$3 == "-" && $4 == "free" && $1 * ss <= at && ($1 + $2) * ss > at { print $1, $2 }')
+    [ $# = 2 ] || die "There's no free space there any more."
+    s0=$(( ($1 + al - 1) / al * al ))
+    end=$(( ($1 + $2) / al * al ))
+    have_mb=$(( (end - s0) / al ))
+    esp=$(gpart show -p "$d" | awk '$4 == "efi" { n = $3; sub(/.*p/, "", n); print n; exit }')
+    extra=$SWAP_MB
+    [ -z "$esp" ] && extra=$((extra + 260))
+    [ "$have_mb" -ge $((need_mb + extra)) ] || die "yadwOS needs $(( (need_mb + extra) / 1024 + 1 )) GB here; there are $((have_mb / 1024)) GB."
+    say 4 "Making the partitions..."
+    if [ -z "$esp" ]; then
+        run gpart add -t efi -b "$s0" -s $((260 * al)) "$d" || die "Couldn't make an EFI partition."
+        esp=$(index_at "$d" "$s0")
+        run newfs_msdos -F 32 -c 1 -L YADWEFI "/dev/${d}p$esp"
+        s0=$((s0 + 260 * al))
+    fi
+    run gpart add -t freebsd-swap -b "$s0" -s $((SWAP_MB * al)) "$d" || die "Couldn't make the swap partition."
+    swp=$(index_at "$d" "$s0")
+    s1=$((s0 + SWAP_MB * al))
+    run gpart add -t freebsd-ufs -b "$s1" -s $((end - s1)) "$d" || die "Couldn't make the yadwOS partition."
+    rp=$(index_at "$d" "$s1")
+    sleep 1
+    say 8 "Formatting..."
+    copy_system "${d}p$rp"
+    say 88 "Making it start..."
+    cat > "$MNT/etc/fstab" <<F
+# yadwOS, installed by yadwos-install next to the other system on this disk
+/dev/gptid/$(rawuuid "$d" "$rp")	/		ufs	rw,noatime	1	1
+/dev/gptid/$(rawuuid "$d" "$esp")	/boot/efi	msdosfs	rw		2	2
+/dev/gptid/$(rawuuid "$d" "$swp")	none		swap	sw		0	0
+F
+    run mount -t msdosfs "/dev/${d}p$esp" "$MNT/boot/efi" || die "Couldn't open the EFI partition."
+    mkdir -p "$MNT/boot/efi/EFI/yadwos"
+    cp /boot/loader.efi "$MNT/boot/efi/EFI/yadwos/loader.efi" || die "The EFI partition is full."
+    if [ ! -f "$MNT/boot/efi/EFI/BOOT/BOOTX64.EFI" ]; then
+        mkdir -p "$MNT/boot/efi/EFI/BOOT"
+        cp /boot/loader.efi "$MNT/boot/efi/EFI/BOOT/BOOTX64.EFI"
+    fi
+    # the boot menu: Windows is looked for on the disks each time the computer starts
+    cat > "$MNT/boot/lua/local.lua" <<'L'
+-- yadwOS, installed next to Windows: "Boot Windows" in the boot menu
+local core = require("core")
+local color = require("color")
+local menu = require("menu")
+if core.isUEFIBoot() then
+	for d = 0, 7 do
+		local found = false
+		for p = 1, 12 do
+			local f = "disk" .. d .. "p" .. p .. ":/EFI/Microsoft/Boot/bootmgfw.efi"
+			if lfs.attributes(f, "mode") == "file" then
+				loader.setenv("chain_disk", f)
+				found = true
+				break
+			end
+		end
+		if found then break end
+	end
+	local e = menu.welcome.all_entries.chainload
+	e.name = function() return "Boot " .. color.highlight("W") .. "indows" end
+	e.alias = {"w", "W"}
+end
+L
+    sysrc -f "$MNT/boot/loader.conf" autoboot_delay=5 >/dev/null
+    efi_entry
+}
+
+shrink() {        # NTFS partition $2 of disk $1 down to $3 bytes; the free space then starts at $at
+    d=$1 n=$2 b=$3
+    ss=$(diskinfo "$d" | awk '{ print $2 }')
+    b=$(( b / 1048576 * 1048576 ))
+    say 2 "Checking Windows..."
+    run ntfsresize -P -n -s "$b" "/dev/${d}p$n" ||
+        die "Windows can't be made smaller now. In Windows turn off Fast Startup (and BitLocker), shut it down, then try again."
+    say 3 "Making Windows smaller (this can take a few minutes)..."
+    echo y | run ntfsresize -P -s "$b" "/dev/${d}p$n" ||
+        die "Making Windows smaller didn't work; nothing else was changed. Details are in $LOG"
+    run gpart resize -i "$n" -s $((b / ss)) "$d" || die "The Windows partition couldn't be resized."
+    start=$(gpart show -p "$d" | awk -v p="${d}p$n" '$3 == p { print $1 }')
+    at=$(( (start + b / ss) * ss ))
+}
+
+do_install() {    # disk how
+    : > "$LOG"
+    d=$1 how=$2
+    disks | grep -qx "$d" || die "$d isn't a disk yadwOS can be installed on."
+    umount -f "$MNT/boot/efi" 2>/dev/null
+    umount -f "$MNT" 2>/dev/null
+    case $how in
+    erase) install_erase "$d" ;;
+    free:*) install_beside "$d" "${how#free:}" ;;
+    shrink:*:*)
+        x=${how#shrink:}
+        shrink "$d" "${x%%:*}" "${x#*:}"
+        install_beside "$d" "$at" ;;
+    *) die "Unknown way to install: $how" ;;
+    esac
+    set_password
+    umount "$MNT/boot/efi" 2>/dev/null
+    umount "$MNT" 2>/dev/null
+    say 100 "Done."
+    echo OK
+}
+
+case ${1:-} in
+--list) list; exit 0 ;;
+--reboot) shutdown -r now; exit 0 ;;
+--install)
+    shift
+    [ $# -ge 2 ] || { echo "E usage: yadwos-install --install DISK HOW [USER]"; exit 1; }
+    [ -n "${3:-}" ] && U=$3
+    do_install "$1" "$2"
+    exit $? ;;
+esac
+
+# ---------------------------------------------------------------- asking in the terminal
+D() { bsddialog --backtitle "yadwOS" --title "$T" "$@" 3>&1 1>&2 2>&3; }
+fail() { D --msgbox "$1" 10 64; exit 1; }
 set --
-for d in $(sysctl -n kern.disks); do
-    [ "$d" = "$boot_disk" ] && continue
-    case $d in cd*) continue ;; esac
-    bytes=$(diskinfo "$d" 2>/dev/null | awk '{ print $3 }')
-    [ -n "$bytes" ] || continue
-    gb=$((bytes / 1000000000))
-    [ "$gb" -ge 8 ] || continue
+for d in $(disks); do
+    gb=$(($(diskinfo "$d" | awk '{ print $3 }') / 1000000000))
     desc=$(geom disk list "$d" 2>/dev/null | awk -F': ' '/descr:/ { print $2; exit }')
     set -- "$@" "$d" "${gb} GB  ${desc:-disk}"
 done
 [ $# -gt 0 ] || fail "No disk to install on: yadwOS needs a disk of 8 GB or more besides the one it started from."
-
 D --msgbox "This copies yadwOS, with your files and apps, from the USB stick or SD card to a disk of this computer.
 
-Everything on the disk you choose will be erased." 11 64 || exit 0
+Everything on the disk you choose will be erased. (To keep Windows, use the Install yadwOS app on the desktop.)" 12 64 || exit 0
 disk=$(D --menu "Choose the disk to install yadwOS on:" 15 64 6 "$@") || exit 0
-D --defaultno --yesno "Erase ALL of $disk ($(diskinfo "$disk" | awk '{ printf "%d GB", $3 / 1000000000 }')) and install yadwOS on it?
+D --defaultno --yesno "Erase ALL of $disk and install yadwOS on it?
 
 Everything on it (other systems, files) will be gone." 10 64 || exit 0
-
-step() { echo "XXX"; echo "$1"; echo "$2"; echo "XXX"; }
-LOG=/tmp/yadwos-install.log
-: > "$LOG"
-rm -f /tmp/yadwos-install.ok
-(
-set -e
-step 5 "Making the partitions..."
-umount -f "$MNT/boot/efi" "$MNT" 2>/dev/null || true
-gpart destroy -F "$disk" >>"$LOG" 2>&1 || true
-gpart create -s gpt "$disk" >>"$LOG" 2>&1
-gpart add -t freebsd-boot -s 512k -l yadwboot "$disk" >>"$LOG" 2>&1
-gpart bootcode -b /boot/pmbr -p /boot/gptboot -i 1 "$disk" >>"$LOG" 2>&1
-gpart add -t efi -s 260m -l yadwefi "$disk" >>"$LOG" 2>&1
-gpart add -t freebsd-swap -s 2g -l yadwswap "$disk" >>"$LOG" 2>&1
-gpart add -t freebsd-ufs -l yadwroot "$disk" >>"$LOG" 2>&1
-sleep 1
-step 10 "Formatting..."
-newfs_msdos -F 32 -c 1 -L YADWEFI "/dev/gpt/yadwefi" >>"$LOG" 2>&1
-newfs -U -j -L yadwroot "/dev/gpt/yadwroot" >>"$LOG" 2>&1
-mkdir -p "$MNT"
-mount /dev/gpt/yadwroot "$MNT"
-step 15 "Copying yadwOS (this takes a few minutes)..."
-total=$(df -k / | awk 'NR == 2 { print $3 }')
-tar -C / --one-file-system --exclude ./dev --exclude ./tmp --exclude ./proc --exclude ./mnt --exclude ./media \
-    --exclude ./var/run --exclude ./boot/efi --exclude './etc/ssh/ssh_host_*' -cf - . 2>>"$LOG" |
-    tar -C "$MNT" -xpf - 2>>"$LOG" &
-tp=$!
-while kill -0 $tp 2>/dev/null; do
-    used=$(df -k "$MNT" | awk 'NR == 2 { print $3 }')
-    step $((15 + 70 * used / (total + 1))) "Copying yadwOS ($((used / 1024)) of $((total / 1024)) MB)..."
-    sleep 2
-done
-wait $tp
-mkdir -p "$MNT/dev" "$MNT/tmp" "$MNT/proc" "$MNT/mnt" "$MNT/media" "$MNT/var/run" "$MNT/boot/efi"
-chmod 1777 "$MNT/tmp"
-step 88 "Making it start..."
-cat > "$MNT/etc/fstab" <<F
-# yadwOS, installed by yadwos-install
-/dev/gpt/yadwroot	/		ufs	rw,noatime	1	1
-/dev/gpt/yadwefi	/boot/efi	msdosfs	rw		2	2
-/dev/gpt/yadwswap	none		swap	sw		0	0
-F
-mount -t msdosfs /dev/gpt/yadwefi "$MNT/boot/efi"
-mkdir -p "$MNT/boot/efi/EFI/BOOT" "$MNT/boot/efi/EFI/yadwos"
-cp /boot/loader.efi "$MNT/boot/efi/EFI/BOOT/BOOTX64.EFI"
-cp /boot/loader.efi "$MNT/boot/efi/EFI/yadwos/loader.efi"
-sysrc -R "$MNT" growfs_enable=NO >/dev/null
-rm -f "$MNT/usr/local/share/applications/yadwos-install.desktop"
-H=$(pw usershow "$U" | cut -d: -f9)
-[ -f "$MNT$H/.config/yadwde/dock" ] && sed -i '' '/^Install yadwOS/d' "$MNT$H/.config/yadwde/dock"
-if [ "$(sysctl -n machdep.bootmethod)" = UEFI ]; then
-    efibootmgr -a -c -l "$MNT/boot/efi/EFI/yadwos/loader.efi" -L yadwOS >>"$LOG" 2>&1 || true
-fi
-umount "$MNT/boot/efi"
-umount "$MNT"
-touch /tmp/yadwos-install.ok
-step 100 "Done."
-sleep 1
-) | D --gauge "Getting ready..." 9 64 0
-[ -f /tmp/yadwos-install.ok ] || fail "Something went wrong. Details are in $LOG"
-
+OUT=/tmp/yadwos-install.out
+: > "$OUT"
+echo | do_install "$disk" erase > "$OUT" 2>&1 &
+ip=$!
+while kill -0 $ip 2>/dev/null; do
+    l=$(grep '^P ' "$OUT" | tail -n 1)
+    if [ -n "$l" ]; then
+        set -- $l
+        p=$2
+        shift 2
+        printf 'XXX\n%s\n%s\nXXX\n' "$p" "$*"
+    fi
+    sleep 1
+done | D --gauge "Getting ready..." 9 64 0
+wait $ip
+grep -q '^OK' "$OUT" || fail "$(grep '^E ' "$OUT" | head -n 1 | cut -c3-) Details are in $LOG"
 if D --yesno "yadwOS is on $disk.
 
 Set a password for $U now? You'll use it on the login screen." 10 60; then
     clear
     echo "New password for $U on the installed yadwOS:"
-    mount /dev/gpt/yadwroot "$MNT"
+    mount "/dev/${disk}p4" "$MNT"
     chroot "$MNT" passwd "$U" && sysrc -R "$MNT" yadw_login_autologin="" >/dev/null
     umount "$MNT"
 fi
