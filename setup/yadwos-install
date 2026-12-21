@@ -1,0 +1,114 @@
+#!/bin/sh
+# yadwos-install: put the running yadwOS (the live USB / SD card) on a disk of this computer.
+# Erases the chosen disk, makes it bootable on UEFI and BIOS, copies the system and your files,
+# and asks for a password for the account. Run as root (the "Install yadwOS" icon does that).
+set -u
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+export PATH
+T="Install yadwOS"
+U=${SUDO_USER:-${DOAS_USER:-jadwiga}}
+MNT=/mnt/yadwos-install
+D() { bsddialog --backtitle "yadwOS" --title "$T" "$@" 3>&1 1>&2 2>&3; }
+fail() { D --msgbox "$1" 9 60; exit 1; }
+[ "$(id -u)" = 0 ] || fail "Run this as root."
+
+# the disk we started from is not a choice
+root_dev=$(mount -p | awk '$2 == "/" { print $1 }')
+case $root_dev in
+/dev/gpt/*) boot_disk=$(glabel status -s | awk -v l="${root_dev#/dev/}" '$1 == l { print $3 }' | sed 's/p[0-9]*$//') ;;
+*) boot_disk=$(echo "${root_dev#/dev/}" | sed 's/p[0-9]*$//') ;;
+esac
+
+set --
+for d in $(sysctl -n kern.disks); do
+    [ "$d" = "$boot_disk" ] && continue
+    case $d in cd*) continue ;; esac
+    bytes=$(diskinfo "$d" 2>/dev/null | awk '{ print $3 }')
+    [ -n "$bytes" ] || continue
+    gb=$((bytes / 1000000000))
+    [ "$gb" -ge 8 ] || continue
+    desc=$(geom disk list "$d" 2>/dev/null | awk -F': ' '/descr:/ { print $2; exit }')
+    set -- "$@" "$d" "${gb} GB  ${desc:-disk}"
+done
+[ $# -gt 0 ] || fail "No disk to install on: yadwOS needs a disk of 8 GB or more besides the one it started from."
+
+D --msgbox "This copies yadwOS, with your files and apps, from the USB stick or SD card to a disk of this computer.
+
+Everything on the disk you choose will be erased." 11 64 || exit 0
+disk=$(D --menu "Choose the disk to install yadwOS on:" 15 64 6 "$@") || exit 0
+D --defaultno --yesno "Erase ALL of $disk ($(diskinfo "$disk" | awk '{ printf "%d GB", $3 / 1000000000 }')) and install yadwOS on it?
+
+Everything on it (other systems, files) will be gone." 10 64 || exit 0
+
+step() { echo "XXX"; echo "$1"; echo "$2"; echo "XXX"; }
+LOG=/tmp/yadwos-install.log
+: > "$LOG"
+rm -f /tmp/yadwos-install.ok
+(
+set -e
+step 5 "Making the partitions..."
+umount -f "$MNT/boot/efi" "$MNT" 2>/dev/null || true
+gpart destroy -F "$disk" >>"$LOG" 2>&1 || true
+gpart create -s gpt "$disk" >>"$LOG" 2>&1
+gpart add -t freebsd-boot -s 512k -l yadwboot "$disk" >>"$LOG" 2>&1
+gpart bootcode -b /boot/pmbr -p /boot/gptboot -i 1 "$disk" >>"$LOG" 2>&1
+gpart add -t efi -s 260m -l yadwefi "$disk" >>"$LOG" 2>&1
+gpart add -t freebsd-swap -s 2g -l yadwswap "$disk" >>"$LOG" 2>&1
+gpart add -t freebsd-ufs -l yadwroot "$disk" >>"$LOG" 2>&1
+sleep 1
+step 10 "Formatting..."
+newfs_msdos -F 32 -c 1 -L YADWEFI "/dev/gpt/yadwefi" >>"$LOG" 2>&1
+newfs -U -j -L yadwroot "/dev/gpt/yadwroot" >>"$LOG" 2>&1
+mkdir -p "$MNT"
+mount /dev/gpt/yadwroot "$MNT"
+step 15 "Copying yadwOS (this takes a few minutes)..."
+total=$(df -k / | awk 'NR == 2 { print $3 }')
+tar -C / --one-file-system --exclude ./dev --exclude ./tmp --exclude ./proc --exclude ./mnt --exclude ./media \
+    --exclude ./var/run --exclude ./boot/efi --exclude './etc/ssh/ssh_host_*' -cf - . 2>>"$LOG" |
+    tar -C "$MNT" -xpf - 2>>"$LOG" &
+tp=$!
+while kill -0 $tp 2>/dev/null; do
+    used=$(df -k "$MNT" | awk 'NR == 2 { print $3 }')
+    step $((15 + 70 * used / (total + 1))) "Copying yadwOS ($((used / 1024)) of $((total / 1024)) MB)..."
+    sleep 2
+done
+wait $tp
+mkdir -p "$MNT/dev" "$MNT/tmp" "$MNT/proc" "$MNT/mnt" "$MNT/media" "$MNT/var/run" "$MNT/boot/efi"
+chmod 1777 "$MNT/tmp"
+step 88 "Making it start..."
+cat > "$MNT/etc/fstab" <<F
+# yadwOS, installed by yadwos-install
+/dev/gpt/yadwroot	/		ufs	rw,noatime	1	1
+/dev/gpt/yadwefi	/boot/efi	msdosfs	rw		2	2
+/dev/gpt/yadwswap	none		swap	sw		0	0
+F
+mount -t msdosfs /dev/gpt/yadwefi "$MNT/boot/efi"
+mkdir -p "$MNT/boot/efi/EFI/BOOT" "$MNT/boot/efi/EFI/yadwos"
+cp /boot/loader.efi "$MNT/boot/efi/EFI/BOOT/BOOTX64.EFI"
+cp /boot/loader.efi "$MNT/boot/efi/EFI/yadwos/loader.efi"
+sysrc -R "$MNT" growfs_enable=NO >/dev/null
+rm -f "$MNT/usr/local/share/applications/yadwos-install.desktop"
+H=$(pw usershow "$U" | cut -d: -f9)
+[ -f "$MNT$H/.config/yadwde/dock" ] && sed -i '' '/^Install yadwOS/d' "$MNT$H/.config/yadwde/dock"
+if [ "$(sysctl -n machdep.bootmethod)" = UEFI ]; then
+    efibootmgr -a -c -l "$MNT/boot/efi/EFI/yadwos/loader.efi" -L yadwOS >>"$LOG" 2>&1 || true
+fi
+umount "$MNT/boot/efi"
+umount "$MNT"
+touch /tmp/yadwos-install.ok
+step 100 "Done."
+sleep 1
+) | D --gauge "Getting ready..." 9 64 0
+[ -f /tmp/yadwos-install.ok ] || fail "Something went wrong. Details are in $LOG"
+
+if D --yesno "yadwOS is on $disk.
+
+Set a password for $U now? You'll use it on the login screen." 10 60; then
+    clear
+    echo "New password for $U on the installed yadwOS:"
+    mount /dev/gpt/yadwroot "$MNT"
+    chroot "$MNT" passwd "$U" && sysrc -R "$MNT" yadw_login_autologin="" >/dev/null
+    umount "$MNT"
+fi
+D --yesno "Done. Restart now? Take out the USB stick or SD card when the screen goes dark." 8 60 && shutdown -r now
+exit 0

@@ -65,6 +65,26 @@ pw -R "$R" groupmod operator -m jadwiga          # Restart / Shut Down from the 
 sh "$USERLAND/install.sh" jadwiga "$R"
 H="$R/home/jadwiga"
 
+# the installer: copies a running yadwOS (live USB / SD card) to a disk of the computer
+install -m 755 "$HERE/yadwos-install" "$R/usr/local/sbin/yadwos-install"
+grep -q yadwos-install "$R/usr/local/etc/doas.conf" 2>/dev/null ||
+    echo "permit nopass :wheel as root cmd /usr/local/sbin/yadwos-install" >> "$R/usr/local/etc/doas.conf"
+if [ -n "${LIVE:-}" ]; then          # LIVE=1: an image to start from a USB stick or SD card
+    mkdir -p "$R/usr/local/share/applications"
+    cat > "$R/usr/local/share/applications/yadwos-install.desktop" <<'DT'
+[Desktop Entry]
+Type=Application
+Name=Install yadwOS
+Comment=Put yadwOS on this computer's disk
+Exec=yadw-term -t "Install yadwOS" -e doas /usr/local/sbin/yadwos-install
+Icon=system-software-install
+DT
+    { grep -v '^#' "$R/usr/local/share/yadwde/dock.example"
+      echo 'Install yadwOS | yadw-term -c YadwosInstall -t "Install yadwOS" -e doas /usr/local/sbin/yadwos-install | YadwosInstall | system-software-install'
+    } > "$H/.config/yadwde/dock"
+    chown 1001:1001 "$H/.config/yadwde/dock"
+fi
+
 # neofetch = fastfetch with the yadwOS logo
 mkdir -p "$R/usr/local/share/yadwos" "$H/.config/fastfetch"
 cat > "$R/usr/local/share/yadwos/logo.txt" <<'L'

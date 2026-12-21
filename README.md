@@ -91,3 +91,10 @@ yadwOS starts with its login screen (yadw-login). Set a password for jadwiga in 
 Users & Login, then turn off "Log in automatically" there.
 
 Under QEMU, `run-yadwos.sh` also gives yadwOS a sound card (Intel HD Audio, through PulseAudio/PipeWire).
+
+## Live USB / SD card and installing
+
+`LIVE=1 setup/yadwos-setup.sh /mnt` makes an image that starts from a USB stick or SD card: yadwOS runs
+from it (changes are kept), and the dock has **Install yadwOS** (`yadwos-install`), which erases a disk
+of the computer you choose (never the stick it started from), copies yadwOS with your files onto it,
+makes it start on UEFI and BIOS, and asks for a password.
