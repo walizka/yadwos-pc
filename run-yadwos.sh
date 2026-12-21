@@ -23,6 +23,7 @@ qemu-system-x86_64 -name yadwOS -enable-kvm -cpu host -smp 4 -m 4G \
   -drive file=yadwos-pc.qcow2,format=qcow2,if=virtio \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,romfile= -vga std -display gtk,zoom-to-fit=on \
   -device piix3-usb-uhci,id=uhci,bus=pci.0,addr=0x1d -device usb-tablet,bus=uhci.0 \
+  -audiodev pa,id=snd0 -device ich9-intel-hda,bus=pci.0,addr=0x1b -device hda-duplex,audiodev=snd0 \
   -device virtio-serial-pci \
   -chardev socket,id=clip,path="$CLIP",server=on,wait=off \
   -device virtserialport,chardev=clip,name=yadwos.clipboard \

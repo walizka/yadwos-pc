@@ -77,3 +77,17 @@ hasn't been tested yet.
 
 The yadwOS parts have no license chosen yet (like walizka/jnu). The system is FreeBSD's, under the BSD license; FreeBSD's copyright
 notices stay in place and are printed at boot. FreeBSD is a registered trademark of The FreeBSD Foundation.
+
+## Drivers and firmware
+
+yadwOS PC comes with the drivers and firmware a real PC needs (what linux-firmware is on Linux):
+Intel and AMD graphics (drm-kmod with gpu-firmware, Mesa; chosen at each start from the graphics card,
+anything else uses the UEFI framebuffer), Wi-Fi for Intel (iwlwifi), Realtek (rtw88, rtw89),
+Qualcomm/Atheros (ath10k, ath11k, ath12k) and MediaTek (mt76), Realtek Ethernet, and Bluetooth firmware.
+
+## Login
+
+yadwOS starts with its login screen (yadw-login). Set a password for jadwiga in System Settings >
+Users & Login, then turn off "Log in automatically" there.
+
+Under QEMU, `run-yadwos.sh` also gives yadwOS a sound card (Intel HD Audio, through PulseAudio/PipeWire).

@@ -17,6 +17,15 @@ env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q xorg-minimal xf86-video-scfb xf
     st xclip fastfetch noto-basic dejavu xauth xinit firefox \
     wifi-firmware-rtw89-kmod     # Realtek Wi-Fi 6/7 (RTL8851B, 8852A/B/BT/C, 8922A)
 
+# ---- drivers and firmware for real PCs (what linux-firmware is on Linux) ----
+#   graphics: drm-kmod (Intel i915, AMD amdgpu/radeon) with gpu-firmware-kmod, Mesa, the X drivers
+#   Wi-Fi: Intel (iwlwifi), Realtek (rtw88, rtw89), Qualcomm/Atheros (ath10k, ath11k, ath12k), MediaTek (mt76)
+#   Ethernet: Realtek re; Bluetooth: Intel and Broadcom firmware
+env ASSUME_ALWAYS_YES=yes pkg -r "$R" install -q drm-kmod gpu-firmware-kmod mesa-dri mesa-libs \
+    xf86-video-amdgpu xf86-video-ati xf86-video-intel \
+    wifi-firmware-iwlwifi-kmod wifi-firmware-rtw88-kmod wifi-firmware-ath10k-kmod wifi-firmware-ath11k-kmod \
+    wifi-firmware-ath12k-kmod wifi-firmware-mt76-kmod realtek-re-kmod iwmbt-firmware bluez-firmware
+
 # ---- programs: yadwsh and the clipboard agent ----
 install -m 755 "$YADWSH" "$R/usr/local/bin/yadwsh"
 cc -O2 -o "$R/usr/local/bin/yadwos-clipd" "$HERE/../clip/yadwos-clipd.c"
@@ -31,30 +40,30 @@ sysrc -R "$R" kld_list+=if_rtw89 >/dev/null      # rtw89: Realtek Wi-Fi driver, 
 grep -q yadwos.clipboard "$R/etc/devfs.conf" || echo "perm vtcon/yadwos.clipboard 0666" >> "$R/etc/devfs.conf"
 echo "Welcome to yadwOS (JNU kernel, based on FreeBSD)." > "$R/etc/motd.template"
 
-# X driver: UEFI framebuffer or BIOS VESA, decided at each boot
+# graphics driver, decided at each boot from the graphics card: Intel and AMD get their real driver
+# (drm-kmod + modesetting: full speed, every resolution), anything else the UEFI framebuffer or BIOS VESA
 cat > "$R/etc/rc.local" <<'RC'
 #!/bin/sh
-# yadwOS: pick the X graphics driver for how the PC booted (UEFI framebuffer or BIOS VESA)
+# yadwOS: pick the graphics driver for this PC
 if [ "$(sysctl -n machdep.bootmethod)" = UEFI ]; then drv=scfb; else drv=vesa; fi
+gpu=$(pciconf -l | awk '/class=0x03/ { for (i = 1; i <= NF; i++) if ($i ~ /^vendor=/) { print $i; exit } }')
+case $gpu in
+vendor=0x8086) kldload -n i915kms 2>/dev/null && drv=modesetting ;;
+vendor=0x1002) kldload -n amdgpu 2>/dev/null && drv=modesetting || { kldload -n radeonkms 2>/dev/null && drv=modesetting; } ;;
+esac
 mkdir -p /usr/local/etc/X11/xorg.conf.d
 printf 'Section "Device"\n\tIdentifier "Card0"\n\tDriver "%s"\nEndSection\n' "$drv" \
     > /usr/local/etc/X11/xorg.conf.d/20-yadwos-video.conf
 RC
 chmod 755 "$R/etc/rc.local"
 
-# ---- user jadwiga, logged in automatically on the first console ----
+# ---- user jadwiga, logged in automatically by the login screen until she sets a password ----
 pw -R "$R" usershow jadwiga >/dev/null 2>&1 || pw -R "$R" useradd jadwiga -m -G wheel,video -s /bin/sh -c Jadwiga
 pw -R "$R" groupmod operator -m jadwiga          # Restart / Shut Down from the Y menu
-grep -q '^yadwos.Pc' "$R/etc/gettytab" || printf '\nyadwos.Pc:\\\n\t:al=jadwiga:tc=Pc:\n' >> "$R/etc/gettytab"
-sed -i '' 's|^ttyv0.*|ttyv0\t"/usr/libexec/getty yadwos.Pc"\t\txterm\tonifexists secure|' "$R/etc/ttys"
 
-# the desktop: yadwde, its apps, icons and the session (~/.xinitrc)
+# the desktop: yadwde, its apps, icons, the session (~/.xinitrc) and the login screen (yadw-login)
 sh "$USERLAND/install.sh" jadwiga "$R"
 H="$R/home/jadwiga"
-grep -q startx "$H/.profile" 2>/dev/null || cat >> "$H/.profile" <<'P'
-# start the desktop on the first console
-[ "$(tty)" = /dev/ttyv0 ] && [ -z "$DISPLAY" ] && exec startx
-P
 
 # neofetch = fastfetch with the yadwOS logo
 mkdir -p "$R/usr/local/share/yadwos" "$H/.config/fastfetch"
